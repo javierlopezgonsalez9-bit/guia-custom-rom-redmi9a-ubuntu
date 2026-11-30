@@ -1,32 +1,26 @@
-# Despliegue de LineageOS 20.0 (Android 13) en Xiaomi Redmi 9A / 9AT (`dandelion` / `blossom`) desde Ubuntu Linux
+# Despliegue de LineageOS 20.0 (Android 13) en Xiaomi Redmi 9A / 9AT (dandelion / blossom)
 
-Documentación técnica del procedimiento completo de acceso a bajo nivel mediante interfaz BROM/Preloader, desbloqueo del gestor de arranque (`seccfg`), saneamiento de particiones de seguridad (`frp` y `persist`), instalación de entorno de recuperación personalizado (TWRP / OrangeFox) y despliegue de **LineageOS 20.0 (Android 13)** desde un entorno anfitrión **Ubuntu Linux**.
+*Versión corregida — incluye salvaguardas de partición `persist`, corrección de rutas y ampliación de la comparativa con Motorola Moto G54*
 
----
+## 1. Especificaciones del entorno y requisitos
 
-## 1. Especificaciones del Entorno y Requisitos
+**Sistema anfitrión**
+- Sistema operativo: Ubuntu Linux (24.04 / 26.04 LTS)
+- Dependencias: `android-tools-adb`, `android-tools-fastboot`, `python3`, `python3-venv`, `libusb-1.0-0`
+- Herramienta de interfaz MediaTek: `mtkclient`, ejecutado en un entorno virtual aislado (venv)
 
-### Sistema Anfitrión
-* **Sistema operativo:** Ubuntu Linux (24.04 / 26.04 LTS)
-* **Dependencias de sistema:** `android-tools-adb`, `android-tools-fastboot`, `python3`, `python3-venv`, `libusb-1.0-0`
-* **Herramienta de interfaz MediaTek:** `mtkclient` ejecutado bajo entorno virtual aislado (`venv`)
+**Dispositivo objetivo**
+- Modelo: Xiaomi Redmi 9A / 9AT (dandelion / blossom)
+- SoC: MediaTek Helio G25 (MT6765, ARM64)
+- Esquema de particiones: A-only, con partición `recovery` dedicada
 
-### Dispositivo Objetivo
-* **Modelo:** Xiaomi Redmi 9A / 9AT (`dandelion` / `blossom`)
-* **Arquitectura / SoC:** MediaTek Helio G25 (MT6765, ARM64)
-* **Esquema de particiones:** A-only con partición `recovery` dedicada
+**Artefactos de software requeridos**
+- Firmware base (Android 11): `miui_DANDELIONGlobal_V12.5.5.0.RCDMIXM_...zip` (~1,9 GB)
+- Imagen del sistema (Android 13): `lineage-20.0-20231105-UNOFFICIAL-blossom.zip` (~933 MB | MD5: 3b7a9398eaaef04b9e05015258abeb41)
+- Imagen de recuperación: `recovery.img` (TWRP u OrangeFox compilado para blossom/dandelion)
+- GApps (opcional): `NikGApps-core-arm64-13-...zip`
 
-### Artefactos de Software Requeridos
-1. **Firmware Base (Vendor Android 11):** `miui_DANDELIONGlobal_V12.5.5.0.RCDMIXM_...zip` (~1,9 GB)
-2. **Imagen del Sistema (Android 13):** `lineage-20.0-20231105-UNOFFICIAL-blossom.zip` (~933 MB | MD5: `3b7a9398eaaef04b9e05015258abeb41`)
-3. **Imagen de Recuperación:** `recovery.img` (TWRP u OrangeFox compilado para `blossom` / `dandelion`)
-4. **Paquete de Servicios Google (Opcional):** `NikGApps-core-arm64-13-...zip`
-
----
-
-## 2. Configuración de Permisos USB en el Sistema Anfitrión
-
-Para permitir el acceso directo de lectura/escritura sobre dispositivos MediaTek en modo BROM sin escalada de privilegios ni bloqueos por parte de servicios de módem del sistema:
+## 2. Configuración de permisos USB en el sistema anfitrión
 
 ```bash
 # Definir regla udev para el identificador de fabricante MediaTek (0e8d)
@@ -37,85 +31,85 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 sudo systemctl stop ModemManager
 ```
 
----
+## 3. Interfaz BROM y operativa con mtkclient
 
-## 3. Interfaz BROM y Operativa con `mtkclient`
+El MT6765 permite ejecutar un payload en modo BROM (`mt6765_payload.bin`) para omitir las comprobaciones SLA/DAA y operar directamente sobre la tabla GPT.
 
-El SoC MT6765 permite la ejecución de carga útil (*payload*) en modo BROM (`mt6765_payload.bin`) para omitir las comprobaciones SLA/DAA y operar directamente sobre la tabla de particiones GPT.
+**Secuencia de conexión física**
+1. Iniciar la escucha antes de conectar el hardware: `cd ~/mtkclient && source venv/bin/activate && python3 mtk.py printgpt`
+2. Apagar completamente el terminal (mantener Encendido 12–15 s si estaba reiniciando).
+3. Mantener pulsados Volumen Arriba + Volumen Abajo y conectar el cable USB; liberar al detectarse el dispositivo.
 
-### Secuencia de Conexión Física
-1. Inicializar la escucha en el terminal antes de conectar el hardware:
+### ⚠️ Respaldo obligatorio antes de tocar `persist`, `nvram` o `nvdata`
+
+La partición `persist` almacena datos **únicos por unidad y no regenerables por software**: calibración de acelerómetro/giroscopio/proximidad, direcciones MAC de Wi-Fi/Bluetooth y, en muchos modelos, los blobs de DRM Widevine L1. Borrarla con `mtk.py e persist` sin copia previa es una pérdida de datos **irreversible**.
 
 ```bash
-cd ~/mtkclient && source venv/bin/activate
-python3 mtk.py printgpt
+# Volcado de particiones críticas de identidad y radiofrecuencia (ejecutar SIEMPRE antes de e/w en BROM)
+python3 mtk.py r persist,nvram,nvdata,protect1,protect2 persist.bin,nvram.bin,nvdata.bin,protect1.bin,protect2.bin
+
+# Verificación: tamaño > 0 bytes y checksum, no solo existencia del archivo
+ls -la persist.bin nvram.bin nvdata.bin protect1.bin protect2.bin
+md5sum persist.bin nvram.bin nvdata.bin protect1.bin protect2.bin
 ```
 
-2. Asegurar el apagado completo del terminal (mantener pulsado **Encendido** durante 12–15 segundos en caso de reinicio).
-3. Mantener pulsados simultáneamente **Volumen Arriba + Volumen Abajo** y conectar el cable USB. Liberar los botones una vez detectado el dispositivo en consola.
+Un archivo truncado por desconexión USB puede tener tamaño no nulo pero estar corrupto; no te fíes solo de `ls`, compara el checksum si vas a repetir el volcado.
 
-### Ejecución de Operaciones de Bajo Nivel
-*(Nota: Si la interfaz BROM cierra la sesión al finalizar una instrucción, repetir el ciclo de conexión física antes de lanzar el siguiente comando).*
+**`frp` no es lo mismo que `persist`:**
+- `frp` (Factory Reset Protection) solo guarda el estado de vinculación de la cuenta de Google. Borrarla con `mtk.py e frp` es seguro y habitual.
+- `persist` contiene datos de hardware irrecuperables. Si necesitas limpiar residuos ahí, móntala desde el recovery y edítala selectivamente, o restaura una imagen limpia — **nunca** la dejes en blanco con `mtk.py e persist`.
+
+**Ejecución de operaciones de bajo nivel**
+
+*(Si la sesión BROM se cierra al terminar una instrucción, repite el ciclo de conexión física antes del siguiente comando.)*
 
 ```bash
 # 1. Desbloqueo del gestor de arranque en la partición seccfg
 python3 mtk.py da seccfg unlock
 
-# 2. Borrado de particiones de control de cuenta (FRP y estado persistente)
+# 2. Borrado de la partición de control de cuenta (FRP) — seguro, una vez respaldado persist aparte
 python3 mtk.py e frp
-python3 mtk.py e persist
 
-# 3. Escritura del entorno de recuperación personalizado y reinicio de hardware
+# 3. Escritura del entorno de recuperación personalizado y reinicio
 python3 mtk.py w recovery ~/Descargas/recovery.img
 python3 mtk.py reset
 ```
 
-> **Nota técnica sobre vinculación de fabricante:** Al reemplazar la capa MIUI por una distribución AOSP pura (LineageOS 20.0), se eliminan los servicios propietarios de sincronización y bloqueo remoto (`FindDevice`), evitando solicitudes de activación en el arranque.
+**Nota técnica sobre la vinculación de fabricante (Mi Account / Find Device):** sustituir MIUI por LineageOS elimina los servicios en espacio de usuario que muestran el bloqueo en pantalla, pero **no borra el vínculo en los servidores de Xiaomi**, que queda asociado al identificador de hardware. Si en el futuro se reinstala MIUI oficial, el bloqueo de cuenta volverá a activarse. Esto es un *bypass*, no una eliminación del bloqueo.
 
----
+## 4. Despliegue en entorno de recuperación (TWRP / OrangeFox)
 
-## 4. Despliegue en Entorno de Recuperación (TWRP / OrangeFox)
+**Arranque en modo recovery**
+1. Con el dispositivo apagado y desconectado, mantener Volumen Arriba + Encendido.
+2. Al ver el logotipo del fabricante, soltar Encendido y mantener Volumen Arriba hasta entrar en la interfaz táctil del recovery.
 
-### Arranque en Modo Recovery
-1. Con el dispositivo apagado y desconectado, mantener pulsados **Volumen Arriba + Encendido**.
-2. Al visualizar el logotipo del fabricante, liberar **Encendido** manteniendo **Volumen Arriba** hasta acceder a la interfaz táctil del recovery.
-
-### Transferencia de Paquetes mediante ADB
+**Transferencia de paquetes mediante ADB**
 
 ```bash
-adb push ~/Descargas/"manipulacion y frp de mabiles"/miui_DANDELIONGlobal*.zip /sdcard/
-adb push ~/Descargas/"manipulacion y frp de mabiles"/lineage-20.0-20231105-UNOFFICIAL-blossom.zip /sdcard/
+adb push ~/Descargas/miui_DANDELIONGlobal*.zip /sdcard/
+adb push ~/Descargas/lineage-20.0-20231105-UNOFFICIAL-blossom.zip /sdcard/
 ```
 
-### Procedimiento de Instalación
-Ejecutar las siguientes acciones de forma secuencial sin reiniciar el dispositivo entre pasos:
+*(Se generaliza la ruta a `~/Descargas/`; la ruta original con el subdirectorio con errata tipográfica era específica de un entorno local y no es portable.)*
 
-1. **Saneamiento de particiones (`Wipe -> Advanced Wipe`):**
-   * Seleccionar exclusivamente: `Dalvik / ART Cache`, `Cache`, `System`, `Vendor` y `Data`.
-   * Excluir `Internal Storage` y almacenamiento externo para preservar los paquetes transferidos.
-2. **Instalación de firmware y sistema (`Install`):**
-   * **Paso 1:** Flashear `miui_DANDELIONGlobal_V12.5.5.0.RCDMIXM_...zip` para actualizar el firmware base y la partición `vendor` a Android 11.
-   * **Paso 2:** Flashear `lineage-20.0-20231105-UNOFFICIAL-blossom.zip` para desplegar el sistema Android 13.
-   * **Paso 3 (Opcional):** Flashear `NikGApps-core-arm64-13-...zip`.
-3. **Eliminación de cifrado previo (`Wipe -> Format Data`):**
-   * Confirmar escribiendo `yes` para eliminar el cifrado heredado de MIUI en `/data` y prevenir bucles de arranque.
-4. **Inicialización (`Reboot -> System`):**
-   * El primer arranque requiere entre 3 y 5 minutos para completar la compilación inicial de caché (`ART`).
+**Procedimiento de instalación** (sin reiniciar entre pasos)
+1. Saneamiento de particiones (Wipe → Advanced Wipe): marcar solo Dalvik/ART Cache, Cache, System, Vendor y Data. Excluir Internal Storage para conservar los paquetes transferidos.
+2. Instalación (Install):
+   - Paso 1: `miui_DANDELIONGlobal_V12.5.5.0.RCDMIXM_...zip` (firmware base y vendor a Android 11).
+   - Paso 2: `lineage-20.0-20231105-UNOFFICIAL-blossom.zip` (sistema Android 13).
+   - Paso 3 (opcional): `NikGApps-core-arm64-13-...zip`.
+3. Eliminación de cifrado previo (Wipe → Format Data): confirmar escribiendo `yes` para eliminar el cifrado heredado de MIUI en `/data` y prevenir bootloops.
+4. Reboot → System: el primer arranque tarda 3–5 minutos (compilación inicial de caché ART).
 
----
+## 5. Comparativa técnica: Xiaomi Redmi 9A vs. Motorola Moto G54 (cancunf)
 
-## 5. Comparativa Técnica: Xiaomi Redmi 9A vs. Motorola Moto G54 (`cancunf`)
+| Parámetro técnico | Xiaomi Redmi 9A/9AT (dandelion) | Motorola Moto G54 (cancunf) |
+|---|---|---|
+| Método de desbloqueo | Exploit de hardware BROM (mtkclient) — no requiere autorización del fabricante | Token oficial vía fastboot: requiere obtener el identificador único con `fastboot oem get_unlock_data`, tramitarlo en el portal de soporte de Motorola (sujeto a elegibilidad de operador y anula la garantía) y haber activado antes "Desbloqueo OEM" en Opciones de desarrollador |
+| SoC y protecciones de arranque | MediaTek Helio G25 (MT6765) — generación vulnerable al exploit BROM clásico | MediaTek Dimensity 7020 (MT6855) — implementa arranque seguro moderno; el exploit BROM usado en el MT6765 **no es aplicable** |
+| Arquitectura de particiones | Solo A, con `recovery` independiente | Particiones dinámicas A/B (`boot`, `vendor_boot`, `dtbo`) |
+| Entorno de recuperación | TWRP / OrangeFox (Install .zip) | LineageOS Recovery (`adb sideload`) |
 
-Para extrapolar el despliegue de LineageOS a un terminal **Motorola Moto G54 (`cancunf` — MediaTek Dimensity 7020)** desde el mismo entorno Ubuntu, deben considerarse las diferencias arquitectónicas de particionado y desbloqueo:
+## 6. Descargo de responsabilidad
 
-| Parámetro Técnico | Xiaomi Redmi 9A / 9AT (`dandelion`) | Motorola Moto G54 (`cancunf`) |
-| :--- | :--- | :--- |
-| **Método de Desbloqueo** | Exploit de hardware BROM (`mtkclient`) | Token oficial vía Fastboot (`fastboot oem unlock`) |
-| **Arquitectura de Particiones** | Solo `A` (`recovery` independiente) | Particiones dinámicas `A/B` (`boot`, `vendor_boot`, `dtbo`) |
-| **Entorno de Recuperación** | TWRP / OrangeFox (`Install .zip`) | LineageOS Recovery (`adb sideload`) |
-
----
-
-## 6. Descargo de Responsabilidad
-
-La documentación contenida en este repositorio tiene fines estrictamente técnicos y educativos orientados a la administración de sistemas embebidos y dispositivos móviles. La alteración del gestor de arranque y la instalación de firmware de terceros conllevan riesgos inherentes y se ejecutan bajo entera responsabilidad del operador.
+Esta documentación tiene fines estrictamente técnicos y educativos orientados a la administración de sistemas embebidos y dispositivos móviles. La alteración del gestor de arranque y la instalación de firmware de terceros conllevan riesgos inherentes, incluida la pérdida irreversible de datos de `persist` si no se siguen las salvaguardas de respaldo indicadas, y se ejecutan bajo entera responsabilidad del operador.
